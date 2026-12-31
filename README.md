@@ -129,3 +129,53 @@ The worker uses Transformers.js `4.3.0` with `onnx-community/all-MiniLM-L6-v2-ON
 - Browser caching is enabled so subsequent analyses can reuse downloaded model/runtime files.
 
 GitHub workflow data remains the source of truth. Local ML can group and prioritize failures, but cannot mutate repository state.
+
+## Public telemetry bridge v1
+
+The existing owner command deck is retained (GitHub OAuth + authorized username list,
+server-side mutation flag). Anonymous dashboard samples only public repositories and
+never calls the token-backed owner API. Sign in for full repository and run inspection,
+including permitted private records. The operator must confirm rerun/cancel actions;
+the server verifies the same-origin JSON request, OAuth identity, policy and current run
+state before forwarding the request. No automatically executed recovery commands.
+
+`GET /api/public-telemetry` is a credential-free, read-only integration for a separate
+admin panel. It returns `schema: "aegis.public-telemetry.v1"`, `observedAt` (UTC ISO),
+`stale` (partial observation), `refreshAfterSeconds` (600), `coverage` (requested,
+observed and failedJobDetails), `repositories` and `runs`.
+Set `MONITOR_PUBLIC_REPOS` to a comma-separated list of at most three exact public owner
+repositories; otherwise it discovers three recently pushed public owner repositories.
+Each repository is independently verified public before any workflow calls, and private
+or internal repositories are excluded, even if owner-side private monitoring is enabled.
+Repository objects expose `name` (owner/name), `url`, `state`
+(running/queued/failure/completed/unknown), `active`, `queued`, `failed`, `completed`,
+and `latestRunAt`. Run objects expose `id`, `repository`, `workflow`, `status`,
+`conclusion`, `createdAt`, `updatedAt`, `url`, and `failedJobs` (name and conclusion).
+Only two failed runs are enriched per refresh. Raw logs, actor identity, branch, commit,
+deployment and artifact metadata are excluded from this feed. Counts apply to the 14
+most recent sampled runs per repo; they are not full account totals. 503 means unavailable
+with retry delay, never zero failures. Public fetches use only anonymous GitHub requests;
+a ten-minute in-memory cache and in-flight coalescing conserve quota. GitHub limits may
+be shared across hosts; serverless caches can be cold.
+
+Owner API `/api/monitor` and `/api/run` use a separate authorization and cache boundary.
+The public dashboard shows unavailable owner-only metrics as sampled/locked information.
+Operator secrets must stay in server environment configuration, never in QFC or a browser.
+A QFC panel should perform server-side reads from the public feed and link to this
+dashboard for its own GitHub operator sign-in; do not proxy cookies or tokens.
+
+### Incident expert
+
+The advisory engine selects a conservative category and next check from verified failed
+job/step labels, abstaining on ambiguity or absent evidence. Existing optional MiniLM
+browser embeddings still group incidents locally, without sending raw logs into the
+model. Grouping scores are not calibrated probabilities or root-cause proofs.
+Optional Copilot CLI expert review is a human-authorized handoff, not a dependency:
+from a separately authenticated and approved GitHub CLI environment, retrieve the exact
+job with `gh run view --repo OWNER/REPO --job JOB_ID --log-failed`. Review/redact
+sensitive output before supplying it to a configured Copilot session, check its source
+claims against GitHub, and manually confirm any proposed mutation. Copilot execution,
+billing and live authentication are not qualified by this update.
+No new provider, training claim, API key or paid service is required.
+
+Regression: run `npm test` on Node 22+; run `npm run typecheck` and `npm run build`.

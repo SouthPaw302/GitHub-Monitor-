@@ -275,6 +275,7 @@ export default function TelemetryDeck({
   const [snapshot, setSnapshot] = useState<MonitorSnapshot | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [retryMs,setRetryMs]=useState(POLL_MS);
   const [auto, setAuto] = useState(true);
   const [view, setView] = useState<ViewId>("bridge");
   const [selectedRepo, setSelectedRepo] = useState("ALL");
@@ -289,7 +290,8 @@ export default function TelemetryDeck({
       setLoading(true);
       const response = await fetch("/api/monitor", { cache: "no-store" });
       const body = await response.json();
-      if (!response.ok) throw new Error(body.error || "Telemetry request failed.");
+      if (!response.ok) {setRetryMs(Math.max(POLL_MS,Math.min(3600,Number(response.headers.get("Retry-After"))||60)*1000));throw new Error(body.error || "Telemetry request failed.");}
+      setRetryMs(Math.max(POLL_MS,Number(body.capabilities?.cacheSeconds||30)*1000));
       setSnapshot(body);
       setError("");
     } catch (cause) {
@@ -311,9 +313,10 @@ export default function TelemetryDeck({
 
   useEffect(() => {
     if (!auto) return;
-    const id = window.setInterval(refresh, POLL_MS);
-    return () => window.clearInterval(id);
-  }, [auto, refresh]);
+    const id=window.setTimeout(()=>{if(!document.hidden&&!loading)refresh();},retryMs);
+    return ()=>window.clearTimeout(id);
+  },[auto,refresh,retryMs,loading,snapshot,error]);
+  useEffect(()=>{const wake=()=>{if(auto&&!document.hidden&&!loading)refresh();};document.addEventListener("visibilitychange",wake);return()=>document.removeEventListener("visibilitychange",wake);},[auto,loading,refresh]);
 
   const scopedRepos = useMemo(() => {
     if (!snapshot) return [];
@@ -343,7 +346,7 @@ export default function TelemetryDeck({
     const needle = query.trim().toLowerCase();
     if (!needle) return allRuns;
     return allRuns.filter((run) =>
-      [run.name, run.repo, run.branch || "", run.sha, run.event, stateLabel(run)]
+      [run.name, run.repo, run.branch || "", run.sha, run.event, String(run.id), stateLabel(run)]
         .join(" ")
         .toLowerCase()
         .includes(needle),
@@ -368,6 +371,7 @@ export default function TelemetryDeck({
     run: WorkflowRun,
     action: "rerun" | "rerun-failed" | "cancel",
   ) => {
+    if(!window.confirm(`Confirm ${action} for ${run.repo} run ${run.id}?`))return;
     const key = `${run.repo}:${run.id}`;
     setActionBusy(key);
     setCommandLog(`Transmitting ${action} to ${repoShort(run.repo)} / run #${run.runNumber}.`);
@@ -375,7 +379,7 @@ export default function TelemetryDeck({
       const response = await fetch("/api/action", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ repo: run.repo, runId: run.id, action }),
+        body: JSON.stringify({ repo: run.repo, runId: run.id, action, confirmed:true }),
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || "Action rejected.");
@@ -427,7 +431,7 @@ export default function TelemetryDeck({
         <div className="masthead-tools">
           <div className={`link-status ${error ? "link-fault" : ""}`}>
             <Radio size={14} />
-            {error ? "DEGRADED" : "LIVE"}
+            {error ? "DEGRADED" : !snapshot ? "CONNECTING" : snapshot.stale ? "PARTIAL" : operator ? "LIVE" : "PUBLIC SAMPLE"}
           </div>
 
           <select
@@ -447,7 +451,7 @@ export default function TelemetryDeck({
 
           <button className={`auto-switch ${auto ? "active" : ""}`} onClick={() => setAuto((value) => !value)}>
             {auto ? <Zap size={15} /> : <PauseCircle size={15} />}
-            {auto ? "30s" : "Paused"}
+            {auto ? `${Math.round(retryMs/1000)}s` : "Paused"}
           </button>
 
           {authConfigured ? (
@@ -494,6 +498,8 @@ export default function TelemetryDeck({
         </nav>
 
         <section className="view-stage">
+          {!operator && <div className="alarm-banner"><ShieldCheck size={18}/><div><strong>Public view only</strong><span>Sampled public Actions data; PRs, artifacts, runner details and private repositories require GitHub operator sign-in. Numbers shown for unavailable details are not totals.</span></div></div>}
+          {snapshot?.stale && <div className="alarm-banner"><AlertTriangle size={18}/><div><strong>Incomplete sample</strong><span>Some repository or workflow data could not be observed. Missing records are not proof of health.</span></div></div>}
           {error && (
             <div className="alarm-banner">
               <AlertTriangle size={18} />
@@ -509,7 +515,7 @@ export default function TelemetryDeck({
                   <Gauge
                     value={selectedRepo === "ALL" ? snapshot?.summary.health ?? 0 : localHealth}
                     label="HEALTH"
-                    note={failureCount ? `${failureCount} abnormal workflows` : "No sampled workflow faults"}
+                    note={failureCount ? `${failureCount} abnormal workflows` : snapshot?.stale ? "Incomplete telemetry; not a health guarantee" : "No sampled workflow faults"}
                   />
                   <div className="gauge-subgrid">
                     <div><span>Repos</span><strong>{scopedRepos.length}</strong></div>
@@ -535,7 +541,7 @@ export default function TelemetryDeck({
                     {attentionRuns.map((run) => (
                       <button
                         key={`${run.repo}-${run.id}`}
-                        onClick={() => { setView("actions"); setQuery(run.sha); }}
+                        onClick={() => { setView("actions"); setQuery(run.sha || String(run.id)); }}
                       >
                         <span className={`status-lamp lamp-${run.state}`} />
                         <div>
@@ -546,7 +552,7 @@ export default function TelemetryDeck({
                       </button>
                     ))}
                     {!attentionRuns.length && (
-                      <div className="quiet-state"><CheckCircle2 size={20} /> No active abnormalities.</div>
+                      <div className="quiet-state"><CheckCircle2 size={20} /> {snapshot?.stale || !snapshot ? "No reliable complete sample." : "No active abnormalities in sample."}</div>
                     )}
                   </div>
                 </div>
@@ -693,6 +699,7 @@ export default function TelemetryDeck({
                     icon={<TerminalSquare size={19} />}
                     trailing={<button className="close-inspector" onClick={() => setInspection(null)}><X size={16} /></button>}
                   />
+                  {inspection.advisory && <div className="alarm-banner"><BrainCircuit size={18}/><div><strong>Advisory: {inspection.advisory.category}</strong><span>{inspection.advisory.advice} ({inspection.advisory.basis})</span></div></div>}
                   {inspection.failure && (
                     <div className="failure-summary">
                       <AlertTriangle size={18} />
@@ -875,7 +882,7 @@ export default function TelemetryDeck({
               runs={allRuns}
               onOpenRun={(run) => {
                 setView("actions");
-                setQuery(run.sha);
+                setQuery(run.sha || String(run.id));
               }}
             />
           )}

@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+process.env.MONITOR_OWNER="SouthPaw302";
+process.env.MONITOR_PUBLIC_REPOS="SouthPaw302/A,SouthPaw302/B,SouthPaw302/C,Other/private";
+process.env.MONITOR_GITHUB_TOKEN="fake-do-not-use";
+process.env.MONITOR_INCLUDE_PRIVATE="true";
+const requests=[];
+const now="2026-12-30T10:00:00.000Z";
+globalThis.fetch=async (url, options)=>{
+ requests.push({url,headers:options.headers});
+ if(url.endsWith('/repos/SouthPaw302/A')) return Response.json({full_name:"SouthPaw302/A",name:"A",private:false,visibility:"public"});
+ if(url.endsWith('/repos/SouthPaw302/B')) return Response.json({full_name:"SouthPaw302/B",name:"B",private:true,visibility:"private",description:"PRIVATE_MARKER"});
+ if(url.endsWith('/repos/SouthPaw302/C')) return Response.json({full_name:"SouthPaw302/C",name:"C",private:false,visibility:"internal"});
+ if(url.includes('/A/actions/runs?')) return Response.json({workflow_runs:[{id:155, name:"CI",status:"completed",conclusion:"failure",created_at:now,updated_at:now,html_url:"https://untrusted.example/",head_branch:"SECRET_MARKER",actor:{login:"PRIVATE_MARKER"},display_title:"SECRET_MARKER"},{id:156,name:"Test",status:"in_progress",conclusion:null,created_at:now,updated_at:now}]});
+ if(url.includes('/A/actions/runs/155/jobs'))return Response.json({jobs:[{name:"unit tests",conclusion:"failure",steps:["SECRET_MARKER"],runner_name:"SECRET_MARKER"}]});
+ throw Error('Unexpected URL');
+};
+const {getPublicTelemetry,getPublicInspection,normalizePublicRun}=await import('../lib/public-telemetry.ts');
+test('public-only filter, exact output and credential separation, concurrent cache dedupe',async()=>{
+ const [a,b]=await Promise.all([getPublicTelemetry(),getPublicTelemetry()]);
+ assert.deepEqual(a,b);
+ assert.equal(a.schema,"aegis.public-telemetry.v1");
+ assert.equal(a.stale,true);
+ assert.equal(a.coverage.requested,3);
+ assert.equal(a.coverage.observed,1);
+ assert.equal(a.repositories.length,1);
+ assert.equal(a.repositories[0].state,"running");
+ assert.equal(a.runs.find(r=>r.id===155).failedJobs[0].name,"unit tests");
+ assert.equal(a.runs.find(r=>r.id===155).url,"https://github.com/SouthPaw302/A/actions/runs/155");
+ assert.doesNotMatch(JSON.stringify(a),/SECRET_MARKER|PRIVATE_MARKER|untrusted.example|SouthPaw302\/[BC]/);
+ assert.equal(requests.length,5);
+ assert.ok(requests.every(r=>!Object.keys(r.headers).some(k=>k.toLowerCase()==='authorization')));
+ assert.ok(!requests.some(r=>r.url.includes('/B/actions')||r.url.includes('/C/actions')||r.url.includes('/logs')));
+ const inspect=await getPublicInspection("SouthPaw302/A",155);
+ assert.equal(inspect.logPolicy,"disabled"); assert.deepEqual(inspect.failure.lines,[]);
+ await assert.rejects(getPublicInspection("SouthPaw302/B",155));
+ await assert.rejects(getPublicInspection("Other/private",155));
+ assert.equal(requests.length,5);
+});
+test('malformed and foreign run schema rejected',()=>{
+ assert.equal(normalizePublicRun("Other/A",{id:1,created_at:now,updated_at:now}),null);
+ assert.equal(normalizePublicRun("SouthPaw302/A",{id:-1,created_at:now,updated_at:now}),null);
+ assert.equal(normalizePublicRun("SouthPaw302/A",{id:1,created_at:"",updated_at:now}),null);
+});

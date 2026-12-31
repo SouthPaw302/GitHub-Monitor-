@@ -10,6 +10,7 @@ import type {
 const API = "https://api.github.com";
 
 let snapshotCache: { value: MonitorSnapshot; expiresAt: number } | null = null;
+let snapshotPending: Promise<MonitorSnapshot> | null = null;
 
 function token() {
   return process.env.MONITOR_GITHUB_TOKEN || process.env.GITHUB_TOKEN || "";
@@ -46,8 +47,7 @@ async function gh<T>(path: string, init?: RequestInit): Promise<T> {
   });
 
   if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`GitHub ${response.status}: ${body.slice(0, 280)}`);
+    throw new Error(`GitHub ${response.status}: request failed`);
   }
 
   if (response.status === 204) return undefined as T;
@@ -112,6 +112,12 @@ function buildActivity(runs: WorkflowRun[]): ActivityPoint[] {
 }
 
 export async function getMonitorSnapshot(): Promise<MonitorSnapshot> {
+  if(snapshotCache && snapshotCache.expiresAt>Date.now())return snapshotCache.value;
+  if(!snapshotPending)snapshotPending=loadOperatorSnapshot().finally(()=>{snapshotPending=null;});
+  return snapshotPending;
+}
+
+async function loadOperatorSnapshot(): Promise<MonitorSnapshot> {
   const authMode = token() ? "token" : "public";
   const cacheSeconds = authMode === "token" ? 20 : 60;
 
@@ -123,7 +129,7 @@ export async function getMonitorSnapshot(): Promise<MonitorSnapshot> {
   const configured = (process.env.MONITOR_REPOS || "")
     .split(",")
     .map((value) => value.trim())
-    .filter(Boolean);
+    .filter(value=>/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value)&&value.split("/")[0].toLowerCase()===owner.toLowerCase());
 
   const repoLimit = authMode === "token" ? 12 : 2;
 
@@ -135,19 +141,21 @@ export async function getMonitorSnapshot(): Promise<MonitorSnapshot> {
   }
 
   const targets = repos
-    .filter((repo) => !repo.archived)
-    .filter((repo) => allowPrivate() || !repo.private)
+    .filter((repo) => !repo.archived && typeof repo.full_name==="string" && repo.full_name.split("/")[0].toLowerCase()===owner.toLowerCase())
+    .filter((repo) => allowPrivate() || (repo.private===false&&repo.visibility==="public"))
     .slice(0, repoLimit);
 
+  let partial=false;
+  const degraded=<T,>(fallback:T):T=>{partial=true;return fallback;};
   const telemetry = await Promise.all(
     targets.map(async (repo): Promise<RepoTelemetry> => {
       const fullName = repo.full_name;
       const [runsResponse, pulls, artifactsResponse, deployments, statusResponse, runnersResponse] = await Promise.all([
-        gh<any>(`/repos/${fullName}/actions/runs?per_page=14`).catch(() => ({ workflow_runs: [] })),
-        gh<any[]>(`/repos/${fullName}/pulls?state=open&sort=updated&direction=desc&per_page=10`).catch(() => []),
-        gh<any>(`/repos/${fullName}/actions/artifacts?per_page=10`).catch(() => ({ artifacts: [] })),
-        gh<any[]>(`/repos/${fullName}/deployments?per_page=8`).catch(() => []),
-        gh<any>(`/repos/${fullName}/commits/${encodeURIComponent(repo.default_branch)}/status`).catch(() => ({ state: "unknown" })),
+        gh<any>(`/repos/${fullName}/actions/runs?per_page=14`).catch(() => degraded({ workflow_runs: [] })),
+        gh<any[]>(`/repos/${fullName}/pulls?state=open&sort=updated&direction=desc&per_page=10`).catch(() => degraded([])),
+        gh<any>(`/repos/${fullName}/actions/artifacts?per_page=10`).catch(() => degraded({ artifacts: [] })),
+        gh<any[]>(`/repos/${fullName}/deployments?per_page=8`).catch(() => degraded([])),
+        gh<any>(`/repos/${fullName}/commits/${encodeURIComponent(repo.default_branch)}/status`).catch(() => degraded({ state: "unknown" })),
         authMode === "token"
           ? gh<any>(`/repos/${fullName}/actions/runners?per_page=100`).catch(() => null)
           : Promise.resolve(null),
@@ -226,6 +234,7 @@ export async function getMonitorSnapshot(): Promise<MonitorSnapshot> {
 
   const snapshot: MonitorSnapshot = {
     generatedAt: new Date().toISOString(),
+    stale:partial,
     owner,
     authMode,
     repoLimit,
@@ -264,10 +273,12 @@ export async function getMonitorSnapshot(): Promise<MonitorSnapshot> {
 
 export async function inspectRun(repo: string, runId: number): Promise<RunInspection> {
   const owner = process.env.MONITOR_OWNER || "SouthPaw302";
-  if (!repo.startsWith(`${owner}/`)) throw new Error("Repository is outside the configured owner scope.");
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split("/")[0].toLowerCase() !== owner.toLowerCase() || !Number.isSafeInteger(runId) || runId <= 0) throw new Error("Repository or run outside configured scope.");
+  const configured=(process.env.MONITOR_REPOS||"").split(",").map(x=>x.trim().toLowerCase()).filter(Boolean);
+  if(configured.length&&!configured.includes(repo.toLowerCase()))throw new Error("Repository outside monitor allowlist.");
 
   const repoMeta = await gh<any>(`/repos/${repo}`);
-  if (repoMeta.private && !allowPrivate()) {
+  if ((repoMeta.private!==false||repoMeta.visibility!=="public") && !allowPrivate()) {
     throw new Error("Private repository inspection is disabled by server policy.");
   }
 
@@ -325,11 +336,17 @@ export async function inspectRun(repo: string, runId: number): Promise<RunInspec
 
 export async function mutateRun(repo: string, runId: number, action: "rerun" | "rerun-failed" | "cancel") {
   const owner = process.env.MONITOR_OWNER || "SouthPaw302";
-  if (!repo.startsWith(`${owner}/`)) throw new Error("Repository is outside the configured owner scope.");
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || repo.split("/")[0].toLowerCase() !== owner.toLowerCase() || !Number.isSafeInteger(runId) || runId <= 0) throw new Error("Repository or run outside configured scope.");
+  const configured=(process.env.MONITOR_REPOS||"").split(",").map(x=>x.trim().toLowerCase()).filter(Boolean);
+  if(configured.length&&!configured.includes(repo.toLowerCase()))throw new Error("Repository outside monitor allowlist.");
   if (!mutationEnabled()) {
     throw new Error("Workflow controls are locked by server policy.");
   }
 
+  const meta=await gh<any>(`/repos/${repo}`);
+  if((meta.private!==false||meta.visibility!=="public")&&!allowPrivate())throw new Error("Private repository disabled.");
+  const current=await gh<any>(`/repos/${repo}/actions/runs/${runId}`);
+  if(current.id!==runId || (action==="cancel"?current.status==="completed":current.status!=="completed") || (action==="rerun-failed"&&current.conclusion!=="failure"))throw new Error("Workflow action does not match current run state.");
   const suffix = action === "rerun-failed" ? "rerun-failed-jobs" : action;
   await gh<void>(`/repos/${repo}/actions/runs/${runId}/${suffix}`, { method: "POST" });
   snapshotCache = null;

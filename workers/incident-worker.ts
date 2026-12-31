@@ -1,4 +1,5 @@
 import { env, pipeline } from "@huggingface/transformers";
+import { adviseIncident } from "../lib/incident-expert";
 
 export {};
 
@@ -33,15 +34,8 @@ env.useBrowserCache = true;
 env.useWasmCache = true;
 
 function categoryFor(text: string) {
-  const value = text.toLowerCase();
-  if (/auth|oauth|token|permission|forbidden|unauthorized|credential|secret/.test(value)) return "AUTH";
-  if (/dependency|npm|package|lockfile|module not found|resolution|install/.test(value)) return "DEPENDENCY";
-  if (/deploy|vercel|release|production|preview/.test(value)) return "DEPLOYMENT";
-  if (/timeout|runner|network|rate limit|api|infrastructure|disk|memory/.test(value)) return "INFRASTRUCTURE";
-  if (/contract|attestation|manifest|guard|policy|validator|validation/.test(value)) return "CONTRACT";
-  if (/test|assert|spec|pytest|playwright|vitest|jest/.test(value)) return "TEST";
-  if (/build|compile|typescript|typecheck|webpack|next build|lint/.test(value)) return "BUILD";
-  return "UNKNOWN";
+  const [job,step]=text.split(" | ");
+  return adviseIncident(job,step).category;
 }
 
 function normalizeWorkflow(name: string) {
@@ -261,7 +255,7 @@ scope.onmessage=async(event:any)=>{
       type:"result",
       runtime:"heuristic",
       clusters,
-      warning:error instanceof Error?error.message:"Local model failed; heuristic grouping used.",
+      warning:"Local model failed; evidence-only deterministic grouping used.",
     });
   }
 };

@@ -583,3 +583,12 @@ a.evidence-row:hover { background: rgba(199,136,67,.04); }
   .intel-orb svg { width: 25px; height: 25px; }
   .mobile-dock button { min-height: 54px; }
 }
+
+/* Keep the existing brass command deck legible without horizontal overflow. */
+@media (max-width: 680px) {
+  .masthead-tools { flex-wrap: wrap; max-width: 100%; }
+  .masthead-tools select { min-width: 0; max-width: 100%; }
+  .alarm-banner { overflow-wrap: anywhere; }
+  .machine-button, .square-button, .auto-switch { min-height: 44px; }
+  .view-stage { min-width: 0; }
+}

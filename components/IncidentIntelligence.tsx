@@ -68,7 +68,7 @@ export default function IncidentIntelligence({
 
           const failedStep=inspection?.failure?.step||"";
           const failedJob=inspection?.failure?.job||"";
-          const logLines=inspection?.failure?.lines?.join(" ")||"";
+          // Raw logs stay outside the browser embedding model input.
           return {
             key:`${run.repo}:${run.id}`,
             repo:run.repo,
@@ -76,13 +76,8 @@ export default function IncidentIntelligence({
             branch:run.branch||"detached",
             sha:run.sha,
             text:[
-              run.name,
-              run.repo,
-              run.branch||"",
-              run.event,
               failedJob,
               failedStep,
-              logLines,
             ].filter(Boolean).join(" | "),
           };
         })
@@ -137,7 +132,7 @@ export default function IncidentIntelligence({
           <h2>Failure Correlation Engine</h2>
           <p>
             GitHub remains authoritative. A local browser model only embeds and groups failure evidence;
-            it cannot rerun, cancel, merge, or write to a repository.
+            it cannot rerun, cancel, merge, or write to a repository. Only failed job and step labels enter the local model; no raw logs.
           </p>
         </div>
         <button className="intel-run" onClick={analyze} disabled={busy||!failedRuns.length}>

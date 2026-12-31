@@ -30,19 +30,23 @@ export async function POST(request: Request) {
       );
     }
 
+    if (request.headers.get("sec-fetch-site") === "cross-site" || request.headers.get("origin") !== new URL(request.url).origin || !request.headers.get("content-type")?.startsWith("application/json")) {
+      return NextResponse.json({error:"Same-origin JSON request required."},{status:403});
+    }
     const body = await request.json();
+    if (body.confirmed !== true) return NextResponse.json({error:"Explicit operator confirmation required."},{status:400});
     const repo = String(body.repo || "");
     const runId = Number(body.runId);
     const action = body.action as "rerun" | "rerun-failed" | "cancel";
 
-    if (!repo || !Number.isFinite(runId) || !["rerun", "rerun-failed", "cancel"].includes(action)) {
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(runId) || runId <= 0 || !["rerun", "rerun-failed", "cancel"].includes(action)) {
       return NextResponse.json({ error: "Invalid workflow action request." }, { status: 400 });
     }
 
     const result = await mutateRun(repo, runId, action);
     return NextResponse.json({ ...result, operator: login });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Workflow action failed.";
+    const message = "Workflow action rejected or unavailable.";
     return NextResponse.json({ error: message }, { status: 403 });
   }
 }

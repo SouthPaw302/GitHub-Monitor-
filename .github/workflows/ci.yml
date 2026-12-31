@@ -26,6 +26,9 @@ jobs:
       - name: TypeScript gate
         run: npm run typecheck
 
+      - name: Public boundary and incident expert regressions
+        run: npm test
+
       - name: Production build
         run: npm run build
 

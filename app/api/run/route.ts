@@ -1,24 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { inspectRun } from "@/lib/github";
-
+import { operatorLogin } from "@/lib/operator";
+import { getPublicInspection } from "@/lib/public-telemetry";
+import { adviseIncident } from "@/lib/incident-expert";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
+const headers={"Cache-Control":"private, no-store, max-age=0","Vary":"Cookie"};
 export async function GET(request: NextRequest) {
   try {
-    const repo = request.nextUrl.searchParams.get("repo") || "";
-    const runId = Number(request.nextUrl.searchParams.get("runId"));
-
-    if (!repo || !Number.isFinite(runId)) {
-      return NextResponse.json({ error: "repo and runId are required." }, { status: 400 });
-    }
-
-    const inspection = await inspectRun(repo, runId);
-    return NextResponse.json(inspection, {
-      headers: { "Cache-Control": "no-store, max-age=0" },
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Run inspection failed.";
-    return NextResponse.json({ error: message }, { status: 502 });
+    const repo=request.nextUrl.searchParams.get("repo")||"",runId=Number(request.nextUrl.searchParams.get("runId"));
+    if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)||!Number.isSafeInteger(runId)||runId<=0)
+      return NextResponse.json({error:"Invalid run request."},{status:400,headers});
+    const inspection=await operatorLogin()?await inspectRun(repo,runId):await getPublicInspection(repo,runId);
+    return NextResponse.json({...inspection,advisory:adviseIncident(inspection.failure?.job,inspection.failure?.step)},{headers});
+  }catch{
+    return NextResponse.json({error:"Run inspection unavailable in this scope."},{status:404,headers});
   }
 }

@@ -78,6 +78,7 @@ export type RunInspection = {
   runId: number;
   fetchedAt: string;
   logPolicy: "enabled" | "disabled";
+  advisory?: {category:string;basis:string;advice:string;abstained:boolean};
   jobs: Array<{
     id: number;
     name: string;
@@ -104,6 +105,7 @@ export type RunInspection = {
 
 export type MonitorSnapshot = {
   generatedAt: string;
+  stale?: boolean;
   owner: string;
   authMode: "token" | "public";
   repoLimit: number;
